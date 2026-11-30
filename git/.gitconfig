@@ -15,23 +15,23 @@
 [difftool "codediff"]
     cmd = 'nvim "$LOCAL" "$REMOTE" +"CodeDiff file $LOCAL $REMOTE"'
 
-[merge]
-    tool = codediff
-[mergetool]
-    prompt = true
-[mergetool "codediff"]
-    cmd = 'nvim "$MERGED" -c "CodeDiff merge \"$MERGED\""'
-
 ; [merge]
-;     tool = fugitive
+;     tool = codediff
 ; [mergetool]
-;     prompt = false
-; [mergetool "fugitive"]
-;     cmd = nvim -f -c "Gvdiffsplit!" "$MERGED"
-;     ; cmd = nvim -f -c \"Gvdiffsplit!\" \"$MERGED\"
-;     ; cmd = nvim -f -c 'Gvdiffsplit :3|Gvdiffsplit :2'
-;     ; cmd = nvim -f -c \"aboveleft Ghdiffsplit :1 | Gvdiffsplit! | wincmd j\"
-;     ; cmd = nvim -f -c 'abo Ghd :2 | abo Gvd! :3 | wincmd j'
+;     prompt = true
+; [mergetool "codediff"]
+;     cmd = 'nvim "$MERGED" -c "CodeDiff merge \"$MERGED\""'
+
+[merge]
+    tool = fugitive
+[mergetool]
+    prompt = false
+[mergetool "fugitive"]
+    cmd = nvim -f -c "Gvdiffsplit!" "$MERGED"
+    ; cmd = nvim -f -c \"Gvdiffsplit!\" \"$MERGED\"
+    ; cmd = nvim -f -c 'Gvdiffsplit :3|Gvdiffsplit :2'
+    ; cmd = nvim -f -c \"aboveleft Ghdiffsplit :1 | Gvdiffsplit! | wincmd j\"
+    ; cmd = nvim -f -c 'abo Ghd :2 | abo Gvd! :3 | wincmd j'
 
 ; [core]
 ;     pager = delta

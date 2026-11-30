@@ -1,397 +1,410 @@
 #!/usr/bin/env python3
-"""Custom kitty vertical tab bar: groups tabs into sections (regular, agent,
-k8s, ssh, ...), colours each section, divides them, and keeps kitty's real
-tab order in sync with the section order so ctrl+shift+left/right and
-goto_tab N follow the grouping.
+"""Custom kitty tab bar: colours each tab by section, shows the session name.
 
-To add a new section: add ONE Section(...) entry to SECTIONS below.
+kitty.conf:
+  tab_bar_style  custom
+  tab_bar_filter session:~ or session:^$
+
+To add a section: add ONE Section(...) entry to SECTIONS below.
 """
-import os
-from collections.abc import Callable, Sequence
+
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
+import os
+from time import monotonic
 from typing import Any
 
 from kitty.fast_data_types import Screen, add_timer, get_boss, get_options, wcswidth
-from kitty.tab_bar import (
-    CellRange,
-    DrawData,
-    ExtraData,
-    TabBar,
-    TabBarData,
-    TabExtent,
-    as_rgb,
-    color_as_int,
-    draw_title,
-)
+from kitty.tab_bar import DrawData, ExtraData, TabBarData, as_rgb, color_as_int
 
-# --------------------------------------------------------------------------
-# Section registry — the only place you need to touch to add a category.
-# --------------------------------------------------------------------------
-
-Matcher = Callable[[TabBarData, list[str]], bool]
+Matcher = Callable[[list[str]], bool]
 
 
 @dataclass(frozen=True)
 class Section:
     key: str
-    label: str
-    color: int  # 0xRRGGBB
-    matcher: Matcher = lambda tab, haystacks: False
+    bg: int  # background of inactive tabs (muted)
+    active: int  # background of the active tab
+    matcher: Matcher = lambda haystacks: False
 
 
-def _has_any(haystacks: list[str], needles: tuple[str, ...]) -> bool:
-    return any(n in h for h in haystacks for n in needles)
+def _has_any(*needles: str) -> Matcher:
+    return lambda haystacks: any(n in h for h in haystacks for n in needles)
 
 
 SECTIONS: tuple[Section, ...] = (
-    Section("agent", "AGENTS", 0xaedde7,
-            lambda tab, h: _has_any(h, ("copilot", "agy"))),
-    Section("k8s", "K8S", 0xdbb791,
-            lambda tab, h: _has_any(h, ("k9s", "kubectl"))),
-    Section("ssh", "SSH", 0xdf9cc3,
-            lambda tab, h: _has_any(h, ("ssh ", "ssh://"))),
-    # Add more here, e.g.:
-    # Section("docker", "DOCKER", 0x50fa7b,
-    #         lambda tab, h: _has_any(h, ("docker", "docker-compose", "lazydocker"))),
+    Section("agent", 0x5E4434, 0xA06A47, _has_any("copilot")),
+    Section("k8s", 0x30495F, 0x4676A0, _has_any("k9s")),
+    Section("ssh", 0x334F3D, 0x52845E, _has_any("ssh ")),
 )
+DEFAULT_SECTION = Section("regular", 0x414753, 0x656D7D)
+URGENT_BG = 0x7A2E2E
+FG = 0xC8CCD4  # inactive tab text
+ACTIVE_FG = 0xF2EFE8  # active tab text (off-white)
+SEPARATOR_FG = 0x6272A4
+TAB_SEPARATOR = " "
 
-DEFAULT_SECTION = Section("regular", "TABS", 0x979eab)
-URGENT_COLOR = 0xff5555  # overrides section colour when needs_attention
+SHOW_SESSION_NAME = True
+SESSION_COLOR = 0xD7BAFF
+SESSION_BG = 0x6E4FA3
 
-DIVIDER_FG = 0x44475a
-DIVIDER_CHAR = "─"
+# Alerts (finished commands, bells) in tabs of other sessions, shown on the right
+XSESSION_BG = URGENT_BG
+XSESSION_FG = 0xF2EFE8
 
-DISPLAY_ORDER: tuple[str, ...] = ("regular",) + tuple(s.key for s in SECTIONS)
-_SECTIONS_BY_KEY = {s.key: s for s in (DEFAULT_SECTION, *SECTIONS)}
-
-
-def _display_order() -> list[str]:
-    order = list(DISPLAY_ORDER)
-    for s in SECTIONS:
-        if s.key not in order:
-            order.append(s.key)
-    return order
+REFRESH_INTERVAL = 1.0  # seconds; redraw so foreground process changes show up
 
 
 # --------------------------------------------------------------------------
-# Classification helpers
+# Classification
 # --------------------------------------------------------------------------
 
-def _fit_text(text: str, max_width: int) -> str:
-    if max_width <= 0:
-        return ""
-    cur_width = 0
-    chars = []
-    for ch in text:
-        w = max(0, wcswidth(ch))
-        if cur_width + w > max_width:
-            if chars:
-                chars[-1] = "…"
-            break
-        chars.append(ch)
-        cur_width += w
-    res = "".join(chars)
-    total_w = sum(max(0, wcswidth(c)) for c in res)
-    return res + " " * max(0, max_width - total_w)
+try:
+    from kitty.child import cmdline_of_pid, process_group_map
+except Exception:  # pragma: no cover
+    cmdline_of_pid = process_group_map = None
+
+# Process group map is read once per tab bar redraw (see draw_tab), not per tab.
+_pgroups: dict[int, list[int]] = {}
+# Cross-session alerts, computed once per tab bar redraw (see draw_tab).
+_alerts: list[Any] = []
+_alerts_width_cached = 0
+_redraw_key: Any = None
+_sections: dict[int, "Section"] = {}  # tab id -> section, for the current redraw
 
 
-def _foreground_cmdlines(tab: TabBarData, boss: Any) -> list[str]:
-    if boss is None:
-        return []
+def _foreground_cmdlines(window: Any) -> list[str]:
+    # Every process in the foreground group (a wrapper script may lead the
+    # group, e.g. `k9s` started from a shell function or script). Skips the
+    # per-process cwd lookup that makes child.foreground_processes slow.
     try:
-        real_tab = boss.tab_for_id(tab.tab_id)
-        window = real_tab.active_window if real_tab else None
-        procs = window.child.foreground_processes if window else []
-        return [" ".join(p.get("cmdline") or []) for p in procs]
+        pgrp = os.tcgetpgrp(window.child.child_fd)
+        if pgrp <= 0 or cmdline_of_pid is None:
+            return []
     except Exception:
         return []
+    out = []
+    for pid in _pgroups.get(pgrp) or (pgrp,):
+        try:
+            out.append(" ".join(cmdline_of_pid(pid)))
+        except Exception:
+            pass
+    return out
 
 
-_renamed_agent_tabs: set[int] = set()
-
-
-def _rename_agent_tab_once(tab: TabBarData, boss: Any) -> None:
-    if boss is None or tab.tab_id in _renamed_agent_tabs:
-        return
-    _renamed_agent_tabs.add(tab.tab_id)
-    try:
-        real_tab = boss.tab_for_id(tab.tab_id)
-        window = real_tab.active_window if real_tab else None
-        cwd = window.get_cwd_of_child() if window else None
-        if cwd:
-            real_tab.set_title(os.path.basename(cwd.rstrip("/")))
-    except Exception:
-        pass
-
-
-def _classify(tab: TabBarData, boss: Any) -> Section:
-    haystacks = _foreground_cmdlines(tab, boss) + [tab.title]
+def _classify(tab: TabBarData) -> Section:
+    haystacks = [tab.title]
+    boss = get_boss()
+    if boss is not None:
+        t = boss.tab_for_id(tab.tab_id)
+        if t is not None and t.active_window is not None:
+            haystacks += _foreground_cmdlines(t.active_window)
     for section in SECTIONS:
-        if section.matcher(tab, haystacks):
-            if section.key == "agent":
-                _rename_agent_tab_once(tab, boss)
+        if section.matcher(haystacks):
             return section
     return DEFAULT_SECTION
 
 
-def _normalized_align(align: str) -> str:
-    if align in ("left", "start"):
-        return "start"
-    if align in ("right", "end"):
-        return "end"
-    return "center"
-
-
-def _content_rows(groups: dict[str, list[tuple[int, TabBarData]]], lines: int) -> int:
-    """Mirror the row-consumption rules of the drawing loop, without drawing,
-    so we know how tall the rendered content block is (for alignment)."""
-    curr_row = 0
-    first_section = True
-    for key in _display_order():
-        tab_list = groups.get(key)
-        if not tab_list or curr_row >= lines:
-            continue
-        if not first_section and curr_row < lines:
-            curr_row += 1
-        first_section = False
-        if curr_row >= lines:
+@lru_cache(maxsize=512)
+def _truncate(text: str, max_width: int) -> str:
+    if max_width <= 0:
+        return ""
+    if wcswidth(text) <= max_width:
+        return text
+    out, width = [], 0
+    for ch in text:
+        w = max(0, wcswidth(ch))
+        if width + w > max_width - 1:
             break
-        curr_row += 1  # section label
-        for _ in tab_list:
-            if curr_row >= lines:
-                break
-            curr_row += 1
-    return curr_row
+        out.append(ch)
+        width += w
+    return "".join(out) + "…"
 
 
-def _vertical_offset(groups: dict[str, list[tuple[int, TabBarData]]], lines: int) -> int:
+# --------------------------------------------------------------------------
+# Sessions
+# --------------------------------------------------------------------------
+
+
+def _current_session_name(tab: TabBarData) -> str:
+    """Active session, or (like tab_bar_filter) the most recent one."""
     try:
-        align = _normalized_align(getattr(get_options(), "tab_bar_align", "start"))
+        from kitty.session import append_to_session_history, most_recent_session
+
+        boss = get_boss()
+        name = getattr(boss, "active_session", "") if boss is not None else ""
+        # Keep kitty's session history in sync with the focused window, so
+        # `session:~` does not mix tabs of two sessions after jumping between
+        # them by other means than goto_session (tab pickers, goto_tab, ...).
+        if name and name != most_recent_session():
+            append_to_session_history(name)
+        return name or most_recent_session()
     except Exception:
-        align = "start"
-    if align == "start":
-        return 0
-    total = _content_rows(groups, lines)
-    if align == "center":
-        return max(0, (lines - total) // 2)
-    return max(0, lines - total)  # end
+        return getattr(tab, "active_session_name", "") or getattr(
+            tab, "session_name", ""
+        )
 
 
-def _group_tabs(
-    data: Sequence[TabBarData], boss: Any
-) -> dict[str, list[tuple[int, TabBarData]]]:
-    groups: dict[str, list[tuple[int, TabBarData]]] = {}
-    for i, tab in enumerate(data):
-        groups.setdefault(_classify(tab, boss).key, []).append((i + 1, tab))
-    return groups
+# kitty's `goto_tab -1` walks a global history ignoring tab_bar_filter, so it
+# can jump into another session. Restrict it to the tabs shown in the bar.
+try:
+    from kitty.tabs import TabManager as _TabManager
+
+    _orig_goto_tab = _TabManager.goto_tab
+
+    def _goto_tab_in_session(self: Any, tab_num: int) -> None:
+        if tab_num >= 0 or not get_options().tab_bar_filter:
+            return _orig_goto_tab(self, tab_num)
+        visible = {t.id for t in self.tabs_to_be_shown_in_tab_bar}
+        at = self.active_tab
+        candidates: list[int] = []
+        for tid in reversed(self.active_tab_history):
+            if (
+                tid in visible
+                and tid not in candidates
+                and (at is None or tid != at.id)
+            ):
+                candidates.append(tid)
+        if candidates:
+            tab = self.tab_for_id(candidates[min(-tab_num, len(candidates)) - 1])
+            if tab is not None:
+                self.set_active_tab(tab)
+
+    _TabManager.goto_tab = _goto_tab_in_session  # type: ignore[method-assign]
+
+except Exception:
+    pass
 
 
-# --------------------------------------------------------------------------
-# Dynamic physical reordering — best-effort, never breaks rendering.
-# Uses only the same active-tab-based "move by one" primitive kitty's own
-# move_tab_forward / move_tab_backward keybindings use.
-# --------------------------------------------------------------------------
-
-_last_order: dict[int, tuple[int, ...]] = {}  # os_window_id -> tab id order
-_reorder_lock = False
-
-
-def _tab_manager_for_bar(bar: TabBar, boss: Any) -> Any:
-    for tm in getattr(boss, "all_tab_managers", ()):
-        if getattr(tm, "tab_bar", None) is bar:
-            return tm
-    return None
-
-
-def _target_id_order(groups: dict[str, list[tuple[int, TabBarData]]]) -> list[int]:
-    order: list[int] = []
-    for key in _display_order():
-        for _, tab in groups.get(key, []):
-            order.append(tab.tab_id)
-    return order
-
-
-def _apply_order(tm: Any, desired_ids: Sequence[int]) -> None:
-    original_active = tm.active_tab
-    id_to_tab = {t.id: t for t in tm.tabs}
-    max_steps = len(tm.tabs)
-    for target_idx, tab_id in enumerate(desired_ids):
-        tab = id_to_tab.get(tab_id)
-        if tab is None:
-            continue
-        current_idx = tm.tabs.index(tab)
-        if current_idx == target_idx:
-            continue
-        tm.set_active_tab(tab)
-        # Recompute the live index before every single-step move instead of
-        # blindly repeating a step count computed once. kitty's move_tab()
-        # wraps around at the ends of the tab list, so any drift between our
-        # assumed position and the real one (e.g. a tab reclassifying into a
-        # new section right as a new window/tab is created) could otherwise
-        # send a tab hurtling around to the far end of a completely different
-        # section instead of settling into the correct one right next to it.
-        for _ in range(max_steps):
-            current_idx = tm.tabs.index(tab)
-            if current_idx == target_idx:
-                break
-            step = 1 if target_idx > current_idx else -1
-            tm.move_tab(step)
-    if original_active is not None and original_active in tm.tabs:
-        tm.set_active_tab(original_active)
-
-
-def _reorder_if_needed(bar: TabBar, boss: Any, groups: dict[str, list[tuple[int, TabBarData]]]) -> None:
-    global _reorder_lock
-    if _reorder_lock or boss is None:
-        return
+# Tabs created without a session (new_tab, `launch --type=tab`, scripts)
+# match `session:^$` and would show up in every session. Adopt them into the
+# session that is active (or most recent) when they are created.
+def _session_for_new_tab() -> str:
     try:
-        tm = _tab_manager_for_bar(bar, boss)
-        if tm is None:
-            return
-        os_window_id = getattr(tm, "os_window_id", id(tm))
-        current_ids = tuple(t.id for t in tm.tabs)
-        desired_ids = tuple(_target_id_order(groups))
-        if not desired_ids or current_ids == desired_ids:
-            _last_order[os_window_id] = current_ids
-            return
-        _reorder_lock = True
-        _apply_order(tm, desired_ids)
-        _last_order[os_window_id] = desired_ids
+        from kitty.session import most_recent_session
+
+        boss = get_boss()
+        return (
+            getattr(boss, "active_session", "") if boss else ""
+        ) or most_recent_session()
     except Exception:
-        # Any API mismatch on this kitty version: skip reordering silently.
-        # Rendering below is completely unaffected.
-        pass
-    finally:
-        _reorder_lock = False
+        return ""
+
+
+try:
+    import kitty.launch as _launch
+
+    _orig_tab_for_window = _launch.tab_for_window
+
+    def _tab_for_window(
+        boss: Any, opts: Any, target_tab: Any, next_to: Any, add_to_session: str
+    ) -> Any:
+        if not add_to_session and getattr(opts, "type", "") in ("tab", "os-window"):
+            add_to_session = _session_for_new_tab()
+        return _orig_tab_for_window(boss, opts, target_tab, next_to, add_to_session)
+
+    _launch.tab_for_window = _tab_for_window
+except Exception:
+    pass
+
+try:
+    _orig_new_tab = _TabManager.new_tab
+
+    def _new_tab_in_session(self: Any, *args: Any, **kwargs: Any) -> Any:
+        session = _session_for_new_tab()
+        tab = _orig_new_tab(self, *args, **kwargs)
+        try:
+            if session and tab is not None and not tab.created_in_session_name:
+                tab.created_in_session_name = session
+                for w in tab:
+                    w.created_in_session_name = w.created_in_session_name or session
+        except Exception:
+            pass
+        return tab
+
+    _TabManager.new_tab = _new_tab_in_session  # type: ignore[method-assign]
+except Exception:
+    pass
 
 
 # --------------------------------------------------------------------------
-# Vertical tab bar renderer
+# Cross-session alerts
 # --------------------------------------------------------------------------
+# kitty runs this file more than once (runpy), so state shared with the mouse
+# patch and the cross_session.py kitten lives on a stable module.
+import kitty.tab_bar as _ktb
 
-def _custom_update_vertical(self: TabBar, data: Sequence[TabBarData]) -> bool:
-    s = self.screen
-    self.last_laid_out_tabs = data
-    self.tab_extents = ()
-    s.cursor.x = 0
-    s.cursor.y = 0
-    s.erase_in_display(2, False)
+_XS: dict[str, Any] = _ktb.__dict__.setdefault(
+    "_xsession_state",
+    {
+        "first_seen": {},  # window id -> monotonic time the alert was first seen
+        "extents": {},  # os_window_id -> [(x_start, x_end, window_id)]
+    },
+)
 
-    if not data:
-        self._update_edge_defaults(True)
-        return True
 
-    cols = s.columns
-    lines = s.lines
-    cr: list[TabExtent] = []
+@dataclass(frozen=True)
+class Alert:
+    session: str
+    tab_num: int
+    window_id: int
+    seen: float
+
+    @property
+    def label(self) -> str:
+        return f" {self.tab_num}: {_truncate(self.session, 12)} "
+
+
+def _cross_session_alerts() -> list[Alert]:
+    """Tabs of other sessions that have a window needing attention."""
     boss = get_boss()
+    if boss is None:
+        return []
+    current = _session_for_new_tab()
+    first_seen: dict[int, float] = _XS["first_seen"]
+    alive: set[int] = set()
+    alerts: list[Alert] = []
+    for tm in boss.all_tab_managers:
+        # Numbered as in that session's tab bar: its tabs plus session-less
+        # ones (which tab_bar_filter shows everywhere)
+        counts: dict[str, int] = {}
+        sessionless = 0
+        for tab in tm.tabs:
+            name = tab.created_in_session_name
+            if not name:
+                sessionless += 1
+                continue
+            counts[name] = counts.get(name, 0) + 1
+            if name == current:
+                continue
+            best = None
+            for w in tab:
+                if w.needs_attention:
+                    alive.add(w.id)
+                    seen = first_seen.setdefault(w.id, monotonic())
+                    if best is None or seen > best[1]:
+                        best = (w.id, seen)
+            if best is not None:
+                alerts.append(Alert(name, counts[name] + sessionless, best[0], best[1]))
+    for wid in tuple(first_seen):
+        if wid not in alive:
+            del first_seen[wid]
+    alerts.sort(key=lambda a: (a.session, a.tab_num))
+    return alerts
 
-    groups = _group_tabs(data, boss)
-    _reorder_if_needed(self, boss, groups)
 
-    default_bg = as_rgb(color_as_int(self.draw_data.default_bg))
-    curr_row = _vertical_offset(groups, lines)
-    first_section = True
+def _jump_to_window(window_id: int) -> bool:
+    from kitty.session import append_to_session_history
 
-    for key in _display_order():
-        tab_list = groups.get(key)
-        if not tab_list or curr_row >= lines:
-            continue
-
-        section = _SECTIONS_BY_KEY[key]
-        color = as_rgb(section.color)
-
-        if not first_section and curr_row < lines:
-            s.cursor.x = 0
-            s.cursor.y = curr_row
-            s.cursor.bg = default_bg
-            s.cursor.fg = as_rgb(DIVIDER_FG)
-            s.cursor.bold = False
-            s.draw(_fit_text(DIVIDER_CHAR * cols, cols))
-            curr_row += 1
-        first_section = False
-        if curr_row >= lines:
-            break
-
-        s.cursor.x = 0
-        s.cursor.y = curr_row
-        s.cursor.bg = default_bg
-        s.cursor.fg = color
-        s.cursor.bold = True
-        s.cursor.italic = False
-        s.draw(_fit_text(f" {section.label}", cols))
-        curr_row += 1
-
-        for idx, tab in tab_list:
-            if curr_row >= lines:
-                break
-
-            s.cursor.x = 0
-            s.cursor.y = curr_row
-
-            urgent = tab.needs_attention
-            if tab.is_active:
-                s.cursor.bg = as_rgb(self.draw_data.tab_bg(tab))
-                s.cursor.fg = as_rgb(URGENT_COLOR) if urgent else as_rgb(self.draw_data.tab_fg(tab))
-            else:
-                s.cursor.bg = default_bg
-                s.cursor.fg = as_rgb(URGENT_COLOR) if urgent else color
-            s.cursor.bold = tab.is_active or urgent
-            s.cursor.italic = False
-
-            # marker = "●" if tab.is_active else "○"
-            bell = "🔔 " if urgent else ""
-            # s.draw(_fit_text(f"  {marker} {bell}{idx}: {tab.title}", cols))
-            s.draw(_fit_text(f"  {bell}{idx}: {tab.title}", cols))
-
-            cr.append(
-                TabExtent(
-                    tab_id=tab.tab_id,
-                    x=CellRange(0, cols - 1),
-                    y=CellRange(curr_row, curr_row),
-                )
-            )
-            curr_row += 1
-
-    if curr_row < lines:
-        s.cursor.x = 0
-        s.cursor.y = curr_row
-        s.cursor.bg = default_bg
-        s.erase_in_display(0, False)
-
-    self.tab_extents = tuple(cr)
-    self._update_edge_defaults(True)
+    boss = get_boss()
+    w = boss.window_id_map.get(window_id) if boss is not None else None
+    if w is None:
+        return False
+    session = w.effective_session_name
+    if session:
+        append_to_session_history(session)
+    boss.set_active_window(w, switch_os_window_if_needed=True)
+    for tm in boss.all_tab_managers:
+        tm.mark_tab_bar_dirty()
     return True
 
 
-TabBar.update_vertical = _custom_update_vertical
+def _jump_to_alert(tab_num: int) -> bool:
+    """Jump to the most recent alert in another session's tab number tab_num."""
+    matches = [a for a in _cross_session_alerts() if a.tab_num == tab_num]
+    if not matches:
+        return False
+    return _jump_to_window(max(matches, key=lambda a: a.seen).window_id)
 
-_REFRESH_INTERVAL = 0.1  # seconds; lower = snappier, marginally more CPU
-_timer_started = False
+
+_XS["jump"] = _jump_to_alert
+
+
+try:
+    from kitty.fast_data_types import GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE
+
+    if not getattr(_TabManager.handle_tab_bar_mouse, "_xsession", False):
+        _orig_tab_bar_mouse = _TabManager.handle_tab_bar_mouse
+
+        def _tab_bar_mouse(
+            self: Any, x: float, y: float, button: int, modifiers: int, action: int
+        ) -> None:
+            if button != -1:
+                try:
+                    tb = self.tab_bar
+                    g = tb.window_geometry
+                    if g.left <= x < g.right and g.top <= y < g.bottom:
+                        cx = (int(x) - g.left) // tb.cell_width
+                        for start, end, wid in _XS["extents"].get(
+                            self.os_window_id, ()
+                        ):
+                            if start <= cx < end:
+                                if (
+                                    button == GLFW_MOUSE_BUTTON_LEFT
+                                    and action == GLFW_RELEASE
+                                ):
+                                    _jump_to_window(wid)
+                                return
+                except Exception:
+                    pass
+            return _orig_tab_bar_mouse(self, x, y, button, modifiers, action)
+
+        _tab_bar_mouse._xsession = True  # type: ignore[attr-defined]
+        _TabManager.handle_tab_bar_mouse = _tab_bar_mouse  # type: ignore[method-assign]
+except Exception:
+    pass
+
+
+def _alerts_width(alerts: list[Alert]) -> int:
+    if not alerts:
+        return 0
+    return (
+        sum(wcswidth(a.label) for a in alerts) + len(alerts) - 1 + 1
+    )  # gaps + trailing cell
+
+
+def _draw_alerts(screen: Screen, alerts: list[Alert], os_window_id: int) -> None:
+    cur = screen.cursor
+    bar_bg = cur.bg
+    extents = []
+    cur.x = max(0, screen.columns - _alerts_width(alerts))
+    for i, a in enumerate(alerts):
+        if i:
+            cur.bg = bar_bg
+            screen.draw(" ")
+        start = cur.x
+        cur.bg, cur.fg, cur.bold = as_rgb(XSESSION_BG), as_rgb(XSESSION_FG), True
+        screen.draw(a.label)
+        extents.append((start, cur.x, a.window_id))
+    cur.bg, cur.bold = bar_bg, False
+    _XS["extents"][os_window_id] = extents
+
+
+# --------------------------------------------------------------------------
+# Periodic refresh (foreground process changes don't trigger a redraw)
+# --------------------------------------------------------------------------
+
 
 def _redraw_all_tab_bars(timer_id: int = 0) -> None:
     boss = get_boss()
-    if boss is None:
-        return
-    for tm in boss.all_tab_managers:
-        try:
+    if boss is not None:
+        for tm in boss.all_tab_managers:
             tm.mark_tab_bar_dirty()
-        except Exception:
-            pass  # fails soft if this method changes name in a future kitty
 
 
-def _ensure_periodic_refresh() -> None:
-    global _timer_started
-    if _timer_started:
-        return
+if not globals().get("_timer_started"):
     _timer_started = True
     try:
-        add_timer(_redraw_all_tab_bars, _REFRESH_INTERVAL, True)
+        add_timer(_redraw_all_tab_bars, REFRESH_INTERVAL, True)
     except Exception:
         pass
 
 
-_ensure_periodic_refresh()
+# --------------------------------------------------------------------------
+# Renderer
+# --------------------------------------------------------------------------
+
 
 def draw_tab(
     draw_data: DrawData,
@@ -403,19 +416,72 @@ def draw_tab(
     is_last: bool,
     extra_data: ExtraData,
 ) -> int:
-    sname = _classify(tab, get_boss()).label
-    prefix = f"[{sname}] " if sname != DEFAULT_SECTION.label else ""
-    screen.draw(prefix)
-    return draw_title(draw_data, screen, tab, index)
+    global _pgroups, _alerts, _alerts_width_cached, _redraw_key
+    bar_bg = as_rgb(color_as_int(draw_data.default_bg))
+    cur = screen.cursor
+    cur.italic = False
 
+    # kitty draws every tab 2-3 times per redraw (layout passes, then the
+    # real one), all with the same fresh ExtraData: gather state once per redraw.
+    if index == 1 and _redraw_key is not extra_data:
+        _redraw_key = extra_data
+        if process_group_map is not None:
+            try:
+                _pgroups = process_group_map()
+            except Exception:
+                _pgroups = {}
+        try:
+            _alerts = _cross_session_alerts()
+        except Exception:
+            _alerts = []
+        _alerts_width_cached = _alerts_width(_alerts)
+        _sections.clear()
+    alerts_start = screen.columns - _alerts_width_cached
 
-def main(args: list[str]) -> None:
-    boss = get_boss()
-    if not boss:
-        return
-    for tm in boss.all_tab_managers:
-        for tab in tm.tabs:
-            data = tab.data_for_tab_bar(tab is tm.active_tab)
-            section = _classify(data, boss)
-            status = "*" if data.is_active else " "
-            print(f"[{section.label}] {status} {data.tab_id}: {data.title}")
+    if index == 1 and SHOW_SESSION_NAME:
+        name = _current_session_name(tab)
+        if name:
+            cur.bg, cur.fg, cur.bold = as_rgb(SESSION_BG), as_rgb(SESSION_COLOR), True
+            screen.draw(f" {_truncate(name, 20)} ")
+            cur.bg, cur.bold = bar_bg, False
+            screen.draw(" ")
+
+    if index > 1:
+        cur.bg, cur.fg, cur.bold = bar_bg, as_rgb(SEPARATOR_FG), False
+        screen.draw(TAB_SEPARATOR)
+
+    section = _sections.get(tab.tab_id)
+    if section is None:
+        section = _sections[tab.tab_id] = _classify(tab)
+    urgent = tab.needs_attention
+<<<<<<< HEAD
+    prefix = f"{index}: "
+    room = min(max_title_length, alerts_start - screen.cursor.x - 2) - len(prefix)
+=======
+    prefix = f"{index} "
+    room = min(max_title_length, screen.columns - screen.cursor.x - 2) - len(prefix)
+>>>>>>> 2213b4d5a0661f71ae6b3475864353db81e70d23
+    limit = int(getattr(get_options(), "tab_title_max_length", 0) or 0)
+    if limit > 0:
+        room = min(room, limit)
+    title = _truncate(tab.title, max(1, room))
+
+    if urgent:
+        cur.bg = as_rgb(URGENT_BG)
+    else:
+        cur.bg = as_rgb(section.active if tab.is_active else section.bg)
+    cur.fg = as_rgb(ACTIVE_FG if tab.is_active else FG)
+    cur.bold = tab.is_active or urgent
+    screen.draw(f" {prefix}{title} ")
+
+    cur.bg, cur.bold = bar_bg, False
+    end = screen.cursor.x
+    if is_last and not getattr(extra_data, "for_layout", False):
+        boss = get_boss()
+        t = boss.tab_for_id(tab.tab_id) if boss is not None else None
+        if t is not None:
+            if _alerts:
+                _draw_alerts(screen, _alerts, t.os_window_id)
+            else:
+                _XS["extents"].pop(t.os_window_id, None)
+    return end
