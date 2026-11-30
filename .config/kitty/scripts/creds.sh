@@ -13,16 +13,21 @@
 # fi
 
 #!/bin/zsh
-# Overlay (kitty.conf). sk starts at once and receives entries while age is
-# still decrypting; only the name field is shown or searched.
+# Overlay (kitty.conf). The passphrase-protected identity is unlocked first
+# (age needs the tty before sk takes it over). sk then starts at once and
+# receives entries while age is still decrypting; only the name field is
+# shown or searched.
 path=(/opt/homebrew/bin $path)
 
 CREDS_FILE="$HOME/.creds.txt.age"
-IDENTITY="$HOME/.age/key.txt"
+IDENTITY="$HOME/.age/key.txt.age"
 
-line=$(age -d -i "$IDENTITY" "$CREDS_FILE" |
+identity=$(age -d "$IDENTITY") || exit 1
+
+line=$(age -d -i <(print -r -- "$identity") "$CREDS_FILE" |
   sk --prompt="Credentials> " --reverse --no-multi --tiebreak=score,index \
      --delimiter=: --with-nth=1 --nth=1)
+unset identity
 
 if [[ -n "$line" ]]; then
   setopt extended_glob
