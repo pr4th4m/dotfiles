@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 import os
+from time import monotonic
 from typing import Any
 
 from kitty.fast_data_types import Screen, add_timer, get_boss, get_options, wcswidth
@@ -48,6 +49,10 @@ SHOW_SESSION_NAME = True
 SESSION_COLOR = 0xD7BAFF
 SESSION_BG = 0x6E4FA3
 
+# Alerts (finished commands, bells) in tabs of other sessions, shown on the right
+XSESSION_BG = URGENT_BG
+XSESSION_FG = 0xF2EFE8
+
 REFRESH_INTERVAL = 1.0  # seconds; redraw so foreground process changes show up
 
 
@@ -62,6 +67,11 @@ except Exception:  # pragma: no cover
 
 # Process group map is read once per tab bar redraw (see draw_tab), not per tab.
 _pgroups: dict[int, list[int]] = {}
+# Cross-session alerts, computed once per tab bar redraw (see draw_tab).
+_alerts: list[Any] = []
+_alerts_width_cached = 0
+_redraw_key: Any = None
+_sections: dict[int, "Section"] = {}  # tab id -> section, for the current redraw
 
 
 def _foreground_cmdlines(window: Any) -> list[str]:
@@ -219,6 +229,159 @@ except Exception:
 
 
 # --------------------------------------------------------------------------
+# Cross-session alerts
+# --------------------------------------------------------------------------
+# kitty runs this file more than once (runpy), so state shared with the mouse
+# patch and the cross_session.py kitten lives on a stable module.
+import kitty.tab_bar as _ktb
+
+_XS: dict[str, Any] = _ktb.__dict__.setdefault(
+    "_xsession_state",
+    {
+        "first_seen": {},  # window id -> monotonic time the alert was first seen
+        "extents": {},  # os_window_id -> [(x_start, x_end, window_id)]
+    },
+)
+
+
+@dataclass(frozen=True)
+class Alert:
+    session: str
+    tab_num: int
+    window_id: int
+    seen: float
+
+    @property
+    def label(self) -> str:
+        return f" {self.tab_num}: {_truncate(self.session, 12)} "
+
+
+def _cross_session_alerts() -> list[Alert]:
+    """Tabs of other sessions that have a window needing attention."""
+    boss = get_boss()
+    if boss is None:
+        return []
+    current = _session_for_new_tab()
+    first_seen: dict[int, float] = _XS["first_seen"]
+    alive: set[int] = set()
+    alerts: list[Alert] = []
+    for tm in boss.all_tab_managers:
+        # Numbered as in that session's tab bar: its tabs plus session-less
+        # ones (which tab_bar_filter shows everywhere)
+        counts: dict[str, int] = {}
+        sessionless = 0
+        for tab in tm.tabs:
+            name = tab.created_in_session_name
+            if not name:
+                sessionless += 1
+                continue
+            counts[name] = counts.get(name, 0) + 1
+            if name == current:
+                continue
+            best = None
+            for w in tab:
+                if w.needs_attention:
+                    alive.add(w.id)
+                    seen = first_seen.setdefault(w.id, monotonic())
+                    if best is None or seen > best[1]:
+                        best = (w.id, seen)
+            if best is not None:
+                alerts.append(Alert(name, counts[name] + sessionless, best[0], best[1]))
+    for wid in tuple(first_seen):
+        if wid not in alive:
+            del first_seen[wid]
+    alerts.sort(key=lambda a: (a.session, a.tab_num))
+    return alerts
+
+
+def _jump_to_window(window_id: int) -> bool:
+    from kitty.session import append_to_session_history
+
+    boss = get_boss()
+    w = boss.window_id_map.get(window_id) if boss is not None else None
+    if w is None:
+        return False
+    session = w.effective_session_name
+    if session:
+        append_to_session_history(session)
+    boss.set_active_window(w, switch_os_window_if_needed=True)
+    for tm in boss.all_tab_managers:
+        tm.mark_tab_bar_dirty()
+    return True
+
+
+def _jump_to_alert(tab_num: int) -> bool:
+    """Jump to the most recent alert in another session's tab number tab_num."""
+    matches = [a for a in _cross_session_alerts() if a.tab_num == tab_num]
+    if not matches:
+        return False
+    return _jump_to_window(max(matches, key=lambda a: a.seen).window_id)
+
+
+_XS["jump"] = _jump_to_alert
+
+
+try:
+    from kitty.fast_data_types import GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE
+
+    if not getattr(_TabManager.handle_tab_bar_mouse, "_xsession", False):
+        _orig_tab_bar_mouse = _TabManager.handle_tab_bar_mouse
+
+        def _tab_bar_mouse(
+            self: Any, x: float, y: float, button: int, modifiers: int, action: int
+        ) -> None:
+            if button != -1:
+                try:
+                    tb = self.tab_bar
+                    g = tb.window_geometry
+                    if g.left <= x < g.right and g.top <= y < g.bottom:
+                        cx = (int(x) - g.left) // tb.cell_width
+                        for start, end, wid in _XS["extents"].get(
+                            self.os_window_id, ()
+                        ):
+                            if start <= cx < end:
+                                if (
+                                    button == GLFW_MOUSE_BUTTON_LEFT
+                                    and action == GLFW_RELEASE
+                                ):
+                                    _jump_to_window(wid)
+                                return
+                except Exception:
+                    pass
+            return _orig_tab_bar_mouse(self, x, y, button, modifiers, action)
+
+        _tab_bar_mouse._xsession = True  # type: ignore[attr-defined]
+        _TabManager.handle_tab_bar_mouse = _tab_bar_mouse  # type: ignore[method-assign]
+except Exception:
+    pass
+
+
+def _alerts_width(alerts: list[Alert]) -> int:
+    if not alerts:
+        return 0
+    return (
+        sum(wcswidth(a.label) for a in alerts) + len(alerts) - 1 + 1
+    )  # gaps + trailing cell
+
+
+def _draw_alerts(screen: Screen, alerts: list[Alert], os_window_id: int) -> None:
+    cur = screen.cursor
+    bar_bg = cur.bg
+    extents = []
+    cur.x = max(0, screen.columns - _alerts_width(alerts))
+    for i, a in enumerate(alerts):
+        if i:
+            cur.bg = bar_bg
+            screen.draw(" ")
+        start = cur.x
+        cur.bg, cur.fg, cur.bold = as_rgb(XSESSION_BG), as_rgb(XSESSION_FG), True
+        screen.draw(a.label)
+        extents.append((start, cur.x, a.window_id))
+    cur.bg, cur.bold = bar_bg, False
+    _XS["extents"][os_window_id] = extents
+
+
+# --------------------------------------------------------------------------
 # Periodic refresh (foreground process changes don't trigger a redraw)
 # --------------------------------------------------------------------------
 
@@ -253,16 +416,27 @@ def draw_tab(
     is_last: bool,
     extra_data: ExtraData,
 ) -> int:
-    global _pgroups
+    global _pgroups, _alerts, _alerts_width_cached, _redraw_key
     bar_bg = as_rgb(color_as_int(draw_data.default_bg))
     cur = screen.cursor
     cur.italic = False
 
-    if index == 1 and process_group_map is not None:
+    # kitty draws every tab 2-3 times per redraw (layout passes, then the
+    # real one), all with the same fresh ExtraData: gather state once per redraw.
+    if index == 1 and _redraw_key is not extra_data:
+        _redraw_key = extra_data
+        if process_group_map is not None:
+            try:
+                _pgroups = process_group_map()
+            except Exception:
+                _pgroups = {}
         try:
-            _pgroups = process_group_map()
+            _alerts = _cross_session_alerts()
         except Exception:
-            _pgroups = {}
+            _alerts = []
+        _alerts_width_cached = _alerts_width(_alerts)
+        _sections.clear()
+    alerts_start = screen.columns - _alerts_width_cached
 
     if index == 1 and SHOW_SESSION_NAME:
         name = _current_session_name(tab)
@@ -276,10 +450,12 @@ def draw_tab(
         cur.bg, cur.fg, cur.bold = bar_bg, as_rgb(SEPARATOR_FG), False
         screen.draw(TAB_SEPARATOR)
 
-    section = _classify(tab)
+    section = _sections.get(tab.tab_id)
+    if section is None:
+        section = _sections[tab.tab_id] = _classify(tab)
     urgent = tab.needs_attention
     prefix = f"{index}: "
-    room = min(max_title_length, screen.columns - screen.cursor.x - 2) - len(prefix)
+    room = min(max_title_length, alerts_start - screen.cursor.x - 2) - len(prefix)
     limit = int(getattr(get_options(), "tab_title_max_length", 0) or 0)
     if limit > 0:
         room = min(room, limit)
@@ -294,4 +470,13 @@ def draw_tab(
     screen.draw(f" {prefix}{title} ")
 
     cur.bg, cur.bold = bar_bg, False
-    return screen.cursor.x
+    end = screen.cursor.x
+    if is_last and not getattr(extra_data, "for_layout", False):
+        boss = get_boss()
+        t = boss.tab_for_id(tab.tab_id) if boss is not None else None
+        if t is not None:
+            if _alerts:
+                _draw_alerts(screen, _alerts, t.os_window_id)
+            else:
+                _XS["extents"].pop(t.os_window_id, None)
+    return end
