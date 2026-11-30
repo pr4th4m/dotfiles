@@ -126,6 +126,31 @@ def _truncate(text: str, max_width: int) -> str:
 # Sessions
 # --------------------------------------------------------------------------
 
+# Most recently used sessions, newest first, one per line (read by
+# scripts/session.sh to sort its picker). Written only when the session changes.
+SESSION_MRU_FILE = os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+    "kitty",
+    "session-mru",
+)
+SESSION_MRU_MAX = 100
+
+
+def _record_session_use(name: str) -> None:
+    try:
+        with open(SESSION_MRU_FILE) as f:
+            names = [n for n in f.read().splitlines() if n and n != name]
+    except OSError:
+        names = []
+    try:
+        os.makedirs(os.path.dirname(SESSION_MRU_FILE), exist_ok=True)
+        tmp = f"{SESSION_MRU_FILE}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            f.write("\n".join([name, *names][:SESSION_MRU_MAX]) + "\n")
+        os.replace(tmp, SESSION_MRU_FILE)
+    except OSError:
+        pass
+
 
 def _current_session_name(tab: TabBarData) -> str:
     """Active session, or (like tab_bar_filter) the most recent one."""
@@ -139,7 +164,11 @@ def _current_session_name(tab: TabBarData) -> str:
         # them by other means than goto_session (tab pickers, goto_tab, ...).
         if name and name != most_recent_session():
             append_to_session_history(name)
-        return name or most_recent_session()
+        name = name or most_recent_session()
+        if name and name != _XS.get("mru_last"):
+            _XS["mru_last"] = name
+            _record_session_use(name)
+        return name
     except Exception:
         return getattr(tab, "active_session_name", "") or getattr(
             tab, "session_name", ""

@@ -8,13 +8,16 @@
 # }' | fzf --cycle --ansi --prompt="Clusters> ")
 #
 # # strip ansi codes — pure zsh, no external process
-# selected=${selected//$'\e'\[*([0-9;])m/}
+# setopt extended_glob
+selected=${selected//$'\e'\[[0-9;]#m/}
 #
 # if [[ -n "$selected" ]]; then
 #   kitty @ launch --type=tab zsh -i -c "~/scripts/$selected"
 # fi
 
 #!/bin/zsh
+# Overlay (kitty.conf), runs without ~/.zshrc for a fast start.
+path=(/opt/homebrew/bin $path)
 
 selected=$(fd -e sh -d 1 . ~/scripts 2>/dev/null | awk -F'/' '{
     f=$NF
@@ -24,8 +27,9 @@ selected=$(fd -e sh -d 1 . ~/scripts 2>/dev/null | awk -F'/' '{
 }' | sk --cycle --ansi --prompt="Clusters> " --reverse --no-multi --tiebreak=score,index)
 
 # strip ansi codes — pure zsh, no external process
-selected=${selected//$'\e'\[*([0-9;])m/}
+setopt extended_glob
+selected=${selected//$'\e'\[[0-9;]#m/}
 
 if [[ -n "$selected" ]]; then
-  kitty @ launch --type=tab --add-to-session=. zsh -i -c "~/scripts/$selected"
+  kitten @ launch --type=tab --add-to-session=. zsh -i -c "~/scripts/$selected"
 fi

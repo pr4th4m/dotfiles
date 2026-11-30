@@ -1,23 +1,25 @@
 #!/bin/zsh
 # ~/.config/kitty/scripts/tab_switch.sh
+# Overlay (kitty.conf), runs without ~/.zshrc for a fast start. fzf opens at
+# once and receives the tab list while `kitten @ ls` + jq are still running.
 set -euo pipefail
+path=(/opt/homebrew/bin $path)
 
 SOCKET="${KITTY_LISTEN_ON:-}"
 
-# Swap to `jaq` here if you have it installed (brew install jaq) — it's a
-# Rust reimplementation of jq's CLI/filter language with much faster startup,
-# which matters more than raw throughput for a script that runs this often.
-JQ_BIN=${JQ_BIN:-jq}
+# jaq (brew install jaq) starts faster than jq, which matters here
+[[ -x /opt/homebrew/bin/jaq ]] && : ${JQ_BIN:=jaq}
+: ${JQ_BIN:=jq}
 
 kitty_cmd() {
     if [[ -n "$SOCKET" ]]; then
-        kitty @ --to "$SOCKET" "$@"
+        kitten @ --to "$SOCKET" "$@"
     else
-        kitty @ "$@"
+        kitten @ "$@"
     fi
 }
 
-rows=$(kitty_cmd ls | "$JQ_BIN" -r '
+chosen=$(kitty_cmd ls | "$JQ_BIN" -r '
   .[] as $osw
   # Index tabs by their real position in the (kitty) tab list first — this
   # is the same order tab_bar.py renders (it physically reorders tabs to
@@ -33,17 +35,13 @@ rows=$(kitty_cmd ls | "$JQ_BIN" -r '
   | [ $order[] as $id | ($indexed[] | select(.id == $id) | select(.is_focused | not)) ]
   | .[]
   | "\(.idx)\t\(.id)\t\(.title)"
-')
-
-[[ -n "$rows" ]] || exit 0
-
-chosen=$(printf '%s\n' "$rows" \
-  | fzf --prompt="tab> " \
+' | fzf --prompt="tab> " \
         --layout=reverse \
         --delimiter=$'\t' \
-        --with-nth=1,3)
+        --with-nth=1,3 \
+        --bind='load:transform:[[ $FZF_TOTAL_COUNT -gt 0 ]] || echo abort')
 
 [[ -n "$chosen" ]] || exit 0
 
-chosen_id=$(printf '%s' "$chosen" | cut -f2)
+chosen_id=${${chosen#*$'\t'}%%$'\t'*}
 kitty_cmd focus-tab --match "id:$chosen_id"

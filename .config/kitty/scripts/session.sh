@@ -12,15 +12,25 @@
 #
 # session.sh --new [NAME]   create a new session directly (no picker)
 #
+# Sessions are listed most recently used first (tracked by tab_bar.py), with
+# the previous session on top so enter toggles back; the current one is last.
+#
 # Startup is kept fast: fzf opens immediately with the session files, the
 # remote-control query (open/current markers) is loaded asynchronously.
+#
+# Everything before fzf starts avoids forks and external commands, as it runs
+# while the overlay is blank.
 set -uo pipefail
+
+typeset -U path
+path=(/opt/homebrew/bin $path)
+zmodload zsh/mapfile
+zmodload -F zsh/files b:zf_rm b:zf_mkdir
 
 SESSION_DIR="${KITTY_SESSION_DIR:-$HOME/.config/kitty/sessions}"
 EXT="kitty-session"
 SELF=${0:A}
-if (( $+commands[jaq] )); then JQ_BIN=${JQ_BIN:-jaq}; else JQ_BIN=${JQ_BIN:-jq}; fi
-[[ -d "$SESSION_DIR" ]] || mkdir -p "$SESSION_DIR"
+[[ -d "$SESSION_DIR" ]] || zf_mkdir -p "$SESSION_DIR"
 
 kitty_cmd() {
     local -a rc
@@ -32,7 +42,9 @@ kitty_cmd() {
 # Prints "<target window id>\t<current session>" then one open session per line.
 # Target = the window this overlay sits on top of, so "." resolves to its session.
 query_state() {
-    kitty_cmd ls 2>/dev/null | "$JQ_BIN" -r '
+    local jq=${JQ_BIN:-jq}
+    (( $+commands[jaq] )) && jq=${JQ_BIN:-jaq}
+    kitty_cmd ls 2>/dev/null | "$jq" -r '
       ([ .[] | select(.is_focused) | .tabs[] | select(.is_focused) | .windows[] ]
         | (map(select(.is_self | not)) | if length > 0 then . else null end) // .
         | sort_by(.last_focused_at) | .[-1]
@@ -40,25 +52,27 @@ query_state() {
       ([ .[].tabs[].windows[] | .session_name // "" | select(. != "") ] | unique | .[])'
 }
 
-file_names() {
-    local f
-    for f in "$SESSION_DIR"/*.$EXT(N); do print -r -- ${${f:t}%.$EXT}; done
-}
+# Most recently used sessions, newest first (written by tab_bar.py)
+MRU_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/kitty/session-mru"
 
-# rows <current> <open sessions...>
+# rows <current> <open sessions...>, result in $reply (no subshell needed)
+# Order: previous session first (so enter toggles back), then by recent use,
+# then never used ones alphabetically, current session last.
 rows() {
-    local current=$1; shift
-    local -A open seen
-    local name mark
+    local -a mru=(${(f)mapfile[$MRU_FILE]-})
+    local current=${1:-${mru[1]:-}}; shift
+    local -A open known seen
+    local name
+    reply=()
     for name in "$@"; do open[$name]=1; done
-    for name in $(file_names) "$@"; do
-        [[ -n "$name" && -z "${seen[$name]:-}" ]] || continue
+    for name in "$SESSION_DIR"/*.$EXT(N:t:r) "$@"; do [[ -n "$name" ]] && known[$name]=1; done
+    [[ -n "$current" ]] && seen[$current]=1
+    for name in "${mru[@]}" "${(@ok)known}"; do
+        [[ -n "$name" && -n "${known[$name]:-}" && -z "${seen[$name]:-}" ]] || continue
         seen[$name]=1
-        mark=" "
-        [[ -n "${open[$name]:-}" ]] && mark="●"
-        [[ "$name" == "$current" ]] && mark="★"
-        print -r -- "$mark"$'\t'"$name"
-    done | sort -t$'\t' -k2
+        reply+=("${${open[$name]:+●}:- }"$'\t'"$name")
+    done
+    [[ -n "$current" && -n "${known[$current]:-}" ]] && reply+=("★"$'\t'"$current")
 }
 
 # Async helpers invoked by fzf binds
@@ -67,18 +81,19 @@ if [[ "${1:-}" == --rows ]]; then
     print -rl -- "${lines[@]}" > "$2.tmp" && mv -f "$2.tmp" "$2"
     t=${lines[1]:-}
     rows "${t#*$'\t'}" "${(@)lines[2,-1]}"
+    print -rl -- "${reply[@]}"
     exit 0
 fi
 
-STATE=$(mktemp -t kitty-session) || exit 1
-rm -f "$STATE"
-trap 'rm -f "$STATE" "$STATE.tmp"' EXIT
+STATE="${TMPDIR:-/tmp}/kitty-session.$$.$RANDOM"
+trap 'zf_rm -f "$STATE" "$STATE.tmp"' EXIT
 
 if [[ "${1:-}" == --new ]]; then
     # Explicit "new session" entry point (kitty.conf), skips the picker
     query=${2:-} key=alt-n selected=""
 else
-out=$(rows "" | fzf \
+rows ""
+out=$(print -rl -- "${reply[@]}" | fzf \
     --prompt="session> " \
     --layout=reverse \
     --delimiter=$'\t' \
@@ -181,6 +196,11 @@ rename_session() {
         return
     fi
     [[ -e "$file" ]] && mv -- "$file" "$new_file"
+    if [[ -r "$MRU_FILE" ]]; then
+        local -a mru=("${(@f)$(<$MRU_FILE)}")
+        mru=("${(@)mru/#%$old/$new}")
+        print -rl -- "${(@u)mru}" > "$MRU_FILE.tmp" && mv -f "$MRU_FILE.tmp" "$MRU_FILE"
+    fi
     if is_open "$old"; then
         local p=""
         [[ -e "$new_file" ]] && p="$new_file"

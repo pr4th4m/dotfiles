@@ -13,21 +13,20 @@
 # fi
 
 #!/bin/zsh
+# Overlay (kitty.conf). sk starts at once and receives entries while age is
+# still decrypting; only the name field is shown or searched.
+path=(/opt/homebrew/bin $path)
 
 CREDS_FILE="$HOME/.creds.txt.age"
 IDENTITY="$HOME/.age/key.txt"
 
-creds=$(age -d -i "$IDENTITY" "$CREDS_FILE")
-selected=$(echo "$creds" | cut -d: -f1 | sk --prompt="Credentials> " --reverse --no-multi --tiebreak=score,index)
+line=$(age -d -i "$IDENTITY" "$CREDS_FILE" |
+  sk --prompt="Credentials> " --reverse --no-multi --tiebreak=score,index \
+     --delimiter=: --with-nth=1 --nth=1)
 
-if [[ -n "$selected" ]]; then
-  password=$(printf '%s\n' "$creds" | awk -F: -v user="$selected" '
-    $1 == user {
-      sub(/^[^:]*:/, "")            # strip "user:" prefix, keeping any colons in the password
-      sub(/[[:space:]]+$/, "")      # trim trailing whitespace
-      print
-      exit
-    }')
-  printf '%s' "$password" | pbcopy
-  kitty @ close-window
+if [[ -n "$line" ]]; then
+  setopt extended_glob
+  password=${line#*:}                     # keep any colons in the password
+  password=${password%%[[:space:]]##}     # trim trailing whitespace
+  print -rn -- "$password" | pbcopy
 fi
