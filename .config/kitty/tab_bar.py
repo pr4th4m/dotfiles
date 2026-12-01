@@ -152,8 +152,30 @@ def _record_session_use(name: str) -> None:
         pass
 
 
+def _tab_session_name(tab: TabBarData) -> str:
+    """Session of the tab being drawn (its own, or that of one of its windows)."""
+    try:
+        boss = get_boss()
+        t = boss.tab_for_id(tab.tab_id) if boss is not None else None
+        if t is not None:
+            if t.created_in_session_name:
+                return t.created_in_session_name
+            for w in t:
+                n = w.created_in_session_name or getattr(w, "effective_session_name", "")
+                if n:
+                    return n
+    except Exception:
+        pass
+    return ""
+
+
 def _current_session_name(tab: TabBarData) -> str:
     """Active session, or (like tab_bar_filter) the most recent one."""
+    name = _session_name_from_boss(tab)
+    return name or _tab_session_name(tab)
+
+
+def _session_name_from_boss(tab: TabBarData) -> str:
     try:
         from kitty.session import append_to_session_history, most_recent_session
 
@@ -170,9 +192,7 @@ def _current_session_name(tab: TabBarData) -> str:
             _record_session_use(name)
         return name
     except Exception:
-        return getattr(tab, "active_session_name", "") or getattr(
-            tab, "session_name", ""
-        )
+        return ""
 
 
 # kitty's `goto_tab -1` walks a global history ignoring tab_bar_filter, so it

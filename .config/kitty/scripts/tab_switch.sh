@@ -25,7 +25,17 @@ chosen=$(kitty_cmd ls | "$JQ_BIN" -r '
   # is the same order tab_bar.py renders (it physically reorders tabs to
   # match its sections), so idx here is exactly the number shown in the
   # vertical tab bar.
-  | ($osw.tabs | to_entries | map({idx: (.key + 1), id: .value.id, title: .value.title, is_focused: .value.is_focused})) as $indexed
+  # kitty reports the session per window, not per tab
+  | ($osw.tabs | map(. + {sn: ([.windows[].session_name | select(. != null and . != "")] | first // "")})) as $tabs
+  | ([$tabs[] | select(.is_focused) | .sn] | first // "") as $cursess
+  | ($tabs | to_entries) as $entries
+  | ($entries | map(
+      .key as $k | .value as $t
+      | (if $t.sn == "" then $cursess else $t.sn end) as $sess
+      # Number within the session, like the tab bar (tabs without a session
+      # are shown in every session, so they count too).
+      | ([$entries[] | select(.key <= $k) | select(.value.sn == "" or .value.sn == $sess)] | length) as $idx
+      | {idx: $idx, sess: $sess, id: $t.id, title: $t.title, is_focused: $t.is_focused})) as $indexed
   | ($indexed[] | select(.is_focused) | .id) as $current
   | ($indexed | map(.id)) as $ids
   | (($osw.active_tab_history // []) | reverse) as $hist_desc
@@ -34,14 +44,14 @@ chosen=$(kitty_cmd ls | "$JQ_BIN" -r '
   | ([$current] + $hist_no_current + $remaining) as $order
   | [ $order[] as $id | ($indexed[] | select(.id == $id) | select(.is_focused | not)) ]
   | .[]
-  | "\(.idx)\t\(.id)\t\(.title)"
+  | "\(.sess):\(.idx)  \(.title)\t\(.id)"
 ' | fzf --prompt="tab> " \
         --layout=reverse \
         --delimiter=$'\t' \
-        --with-nth=1,3 \
+        --with-nth=1 \
         --bind='load:transform:[[ $FZF_TOTAL_COUNT -gt 0 ]] || echo abort')
 
 [[ -n "$chosen" ]] || exit 0
 
-chosen_id=${${chosen#*$'\t'}%%$'\t'*}
+chosen_id=${chosen##*$'\t'}
 kitty_cmd focus-tab --match "id:$chosen_id"
