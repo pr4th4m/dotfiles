@@ -141,7 +141,7 @@ fi
 # edit command line
 autoload -Uz edit-command-line
 zle -N edit-command-line
-bindkey '^x^g' edit-command-line
+bindkey '^g' edit-command-line
 # bindkey -M vicmd 'v' edit-command-line
 
 # Autosuggest settings
@@ -246,7 +246,7 @@ zoxide_fzf() {
   zle reset-prompt
 }
 zle -N zoxide_fzf
-bindkey '^G' zoxide_fzf
+bindkey '^Z' zoxide_fzf
 
 # Mole shell completion
 # if output="$(mole completion zsh 2>/dev/null)"; then eval "$output"; fi

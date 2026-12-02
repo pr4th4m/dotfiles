@@ -408,15 +408,31 @@ end, { desc = "Diff multiple windows" })
 
 -- scratch
 keymap("n", "<leader>cc", function()
-	local datetime = os.date("%Y-%m-%d_%H-%M-%S")
-	local filename = "~/Documents/mynotes/scratch/" .. datetime .. ".md"
-	-- vim.cmd("tabnew " .. filename)
-	vim.ui.input({ prompt = 'file: ', default = 'tabnew ' .. filename }, function(input)
-		if input then
-			vim.cmd(input)
-		end
-	end)
+	local filename = "~/Documents/mynotes/scratch/" .. os.date("%Y-%m-%d_%H-%M-%S") .. ".md"
+	local split = false
+
+	-- Shift+Enter: remember we want a vsplit, then submit like a normal Enter
+	vim.keymap.set("c", "<S-CR>", function()
+		split = true
+		return "<CR>"
+	end, { expr = true })
+
+	local ok, input = pcall(vim.fn.input, {
+		prompt = "file: ",
+		default = filename,
+		completion = "file",
+	})
+
+	pcall(vim.keymap.del, "c", "<S-CR>")
+
+	if not ok or input == "" then
+		return -- cancelled
+	end
+
+	local path = vim.fn.fnameescape(vim.fn.expand(input))
+	vim.cmd((split and "vsplit " or "tabnew ") .. path)
 end, { desc = "[S]cratch Notes" })
+
 keymap("n", "<leader>sq",
 	":tabnew ~/Documents/mynotes/gist/quicknote.md<CR>",
 	{ desc = "Quick Notes" })

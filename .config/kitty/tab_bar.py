@@ -34,14 +34,14 @@ def _has_any(*needles: str) -> Matcher:
 
 
 SECTIONS: tuple[Section, ...] = (
-    Section("agent", 0x5E4434, 0xA06A47, _has_any("copilot")),
-    Section("k8s", 0x30495F, 0x4676A0, _has_any("k9s")),
-    Section("ssh", 0x334F3D, 0x52845E, _has_any("ssh ")),
+    Section("agent", 0x5E4434, 0x82AAD0, _has_any("copilot")),
+    Section("k8s", 0x30495F, 0x82AAD0, _has_any("k9s")),
+    Section("ssh", 0x334F3D, 0x82AAD0, _has_any("ssh ")),
 )
-DEFAULT_SECTION = Section("regular", 0x414753, 0x656D7D)
+DEFAULT_SECTION = Section("regular", 0x414753, 0x82AAD0)
 URGENT_BG = 0x7A2E2E
 FG = 0xC8CCD4  # inactive tab text
-ACTIVE_FG = 0xF2EFE8  # active tab text (off-white)
+ACTIVE_FG = 0x1E2A2E  # active tab text (dark, for contrast on light cyan)
 SEPARATOR_FG = 0x6272A4
 TAB_SEPARATOR = " "
 
