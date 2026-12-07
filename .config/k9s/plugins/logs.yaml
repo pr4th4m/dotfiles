@@ -1,0 +1,182 @@
+# Log plugins.
+#   Shift-L  stern: pods, containers, whole workloads; journalctl on nodes
+#   Shift-T  stern on pods picked with fzf
+#   Shift-B  previous (crashed) container logs
+#   Shift-W  dump logs to ~/k9s-logs
+# Every plugin goes through scripts/run.sh via the same `sh -c` shim, which
+# resolves scripts relative to $K9S_CONFIG_DIR (k9s has no cwd guarantee).
+plugins:
+  stern:
+    shortCut: Shift-L
+    description: "Logs <Stern>"
+    scopes:
+      - pods
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - --tab
+      - "l:$NAMESPACE:$CONTEXT"
+      - stern.sh
+      - $FILTER
+      - $NAMESPACE
+      - $CONTEXT
+
+  stern-container:
+    shortCut: Shift-L
+    description: "Logs <Stern>"
+    scopes:
+      - containers
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - --tab
+      - "l:$NAMESPACE:$CONTEXT"
+      - stern.sh
+      - $POD
+      - $NAMESPACE
+      - $CONTEXT
+      - $NAME
+
+  stern-workload:
+    shortCut: Shift-L
+    description: Logs <Stern> for whole workload
+    scopes:
+      - deployments
+      - statefulsets
+      - daemonsets
+      - replicasets
+      - jobs
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - --tab
+      - "l:$NAMESPACE:$CONTEXT"
+      - stern.sh
+      - "$RESOURCE_NAME/$NAME"
+      - $NAMESPACE
+      - $CONTEXT
+
+  node-logs:
+    shortCut: Shift-L
+    description: Node / system logs (journalctl)
+    dangerous: true
+    confirm: true
+    scopes:
+      - nodes
+    inputs:
+      - name: unit
+        label: Journal unit
+        type: dropdown
+        required: true
+        default: kubelet
+        options:
+          - kubelet
+          - containerd
+          - crio
+          - kernel
+          - all
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - --tab
+      - "node:$NAME"
+      - node-logs.sh
+      - $CONTEXT
+      - $NAME
+      - $INPUT_UNIT
+
+  stern-pick:
+    shortCut: Shift-T
+    description: Logs <Stern> pick pods (fzf)
+    scopes:
+      - pods
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - --tab
+      - "l:$NAMESPACE:$CONTEXT"
+      - stern-pick.sh
+      - $NAMESPACE
+      - $CONTEXT
+
+  logs-previous-pod:
+    shortCut: Shift-B
+    description: Previous logs (all containers)
+    scopes:
+      - pods
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - --tab
+      - "prev:$NAME"
+      - bash
+      - -c
+      - "kubectl logs --previous --all-containers --prefix --timestamps --context $CONTEXT -n $NAMESPACE $NAME | less -R +G"
+
+  logs-previous-container:
+    shortCut: Shift-B
+    description: Previous container logs
+    scopes:
+      - containers
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - --tab
+      - "prev:$POD"
+      - bash
+      - -c
+      - "kubectl logs --previous --timestamps --context $CONTEXT -n $NAMESPACE $POD -c $NAME | less -R +G"
+
+  logs-dump-pod:
+    shortCut: Shift-W
+    description: Dump logs to file
+    scopes:
+      - pods
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - logs-dump.sh
+      - $CONTEXT
+      - $NAMESPACE
+      - $NAME
+
+  logs-dump-container:
+    shortCut: Shift-W
+    description: Dump logs to file
+    scopes:
+      - containers
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - logs-dump.sh
+      - $CONTEXT
+      - $NAMESPACE
+      - $POD
+      - $NAME

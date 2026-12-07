@@ -1,0 +1,16 @@
+views:
+  v1/pods:
+    sortColumn: AGE:asc
+    columns:
+      - NAMESPACE|WR
+      - NAME
+      - READY
+      - STATUS
+      - RESTARTS
+      - CPU
+      - MEM
+      - '%CPU/R'
+      - '%MEM/R'
+      - IP
+      - NODE
+      - AGE

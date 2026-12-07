@@ -1,0 +1,5 @@
+hotKeys:
+  xray-pods:
+    shortCut: Shift-X
+    description: "XRay Deploy"
+    command: "xray dp"
