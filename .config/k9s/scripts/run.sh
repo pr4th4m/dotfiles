@@ -22,7 +22,12 @@ fi
 [[ -x "$DIR/$1" ]] && set -- "$DIR/$1" "${@:2}"
 
 if [[ -n "$TITLE" ]]; then
+  # New kitty tab does not inherit k9s env; forward creds only when set.
+  ENV_ARGS=()
+  for var in OCI_CLI_KEY_CONTENT; do
+    [[ -n "${!var:-}" ]] && ENV_ARGS+=(--env "$var=${!var}")
+  done
   exec kitty @ launch --type=tab --add-to-session=. --tab-title "$TITLE" --hold \
-    env "PATH=$PATH" "$@"
+    "${ENV_ARGS[@]}" env "PATH=$PATH" "$@"
 fi
 exec "$@"

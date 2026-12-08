@@ -14,5 +14,15 @@ else
 fi
 
 echo "kubectl cp $SRC -> $DST"
-kubectl cp "${ARGS[@]}" "$SRC" "$DST" && echo "done" || echo "failed (note: kubectl cp needs 'tar' in the container)"
+if ! kubectl cp "${ARGS[@]}" "$SRC" "$DST"; then
+  # No tar in container: stream a single file through cat instead.
+  echo "kubectl cp failed, retrying single file via cat (no tar needed)"
+  if [[ "$DIRECTION" == "upload" ]]; then
+    kubectl exec -i "${ARGS[@]}" -n "$NS" "$POD" -- sh -c 'cat > "$1"' sh "$REMOTE" < "$LOCAL"
+  else
+    kubectl exec "${ARGS[@]}" -n "$NS" "$POD" -- cat "$REMOTE" > "$LOCAL"
+  fi && echo "done" || echo "failed (cat fallback needs a shell/cat in the container and a single file)"
+else
+  echo "done"
+fi
 read -r -p "Press enter to continue"

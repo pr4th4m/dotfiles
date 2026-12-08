@@ -5,7 +5,7 @@
 plugins:
   port-forward:
     shortCut: Shift-H
-    description: Port-forward (custom local port)
+    description: Port-forward local
     scopes:
       - pods
       - services
@@ -42,7 +42,7 @@ plugins:
 
   port-forward-container:
     shortCut: Shift-H
-    description: Port-forward (custom local port)
+    description: Port-forward local
     scopes:
       - containers
     inputs:
@@ -78,7 +78,7 @@ plugins:
 
   cp-pod:
     shortCut: Shift-V
-    description: Copy files to/from pod
+    description: Copy files
     scopes:
       - pods
     inputs: &cp_inputs
@@ -116,7 +116,7 @@ plugins:
 
   cp-container:
     shortCut: Shift-V
-    description: Copy files to/from container
+    description: Copy files
     scopes:
       - containers
     inputs: *cp_inputs
@@ -137,7 +137,7 @@ plugins:
 
   rollout:
     shortCut: Shift-Z
-    description: Rollout status/history/restart/undo
+    description: Rollout all
     scopes:
       - deployments
       - statefulsets

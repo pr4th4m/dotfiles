@@ -4,16 +4,16 @@
 #   Shift-U  resource usage (kubectl top, cores + MB, refreshes every 5s)
 #   Shift-Y  decode secret
 plugins:
-  describe:
-    shortCut: Shift-I
-    description: Describe + events
-    scopes:
-      - all
-    command: sh
-    background: false
-    args:
-      - -c
-      - "kubectl describe $RESOURCE_NAME $NAME --context $CONTEXT -n $NAMESPACE | less -K"
+  # describe:
+  #   shortCut: Shift-I
+  #   description: Describe + events
+  #   scopes:
+  #     - all
+  #   command: sh
+  #   background: false
+  #   args:
+  #     - -c
+  #     - "kubectl describe $RESOURCE_NAME $NAME --context $CONTEXT -n $NAMESPACE | less -K"
 
   watch-events:
     shortCut: Shift-E
@@ -28,7 +28,7 @@ plugins:
 
   top-pod:
     shortCut: Shift-U
-    description: Resource usage (cores, MB)
+    description: Resource usage
     scopes:
       - pods
     command: sh
@@ -45,7 +45,7 @@ plugins:
 
   top-container:
     shortCut: Shift-U
-    description: Resource usage (cores, MB)
+    description: Resource usage
     scopes:
       - containers
     command: sh
@@ -62,7 +62,7 @@ plugins:
 
   top-node:
     shortCut: Shift-U
-    description: Resource usage (cores, MB)
+    description: Resource usage
     scopes:
       - nodes
     command: sh

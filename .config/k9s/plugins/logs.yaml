@@ -8,7 +8,7 @@
 plugins:
   stern:
     shortCut: Shift-L
-    description: "Logs <Stern>"
+    description: "Logs stern"
     scopes:
       - pods
     command: sh
@@ -26,7 +26,7 @@ plugins:
 
   stern-container:
     shortCut: Shift-L
-    description: "Logs <Stern>"
+    description: "Logs stern"
     scopes:
       - containers
     command: sh
@@ -45,7 +45,7 @@ plugins:
 
   stern-workload:
     shortCut: Shift-L
-    description: Logs <Stern> for whole workload
+    description: Logs stern all
     scopes:
       - deployments
       - statefulsets
@@ -67,7 +67,7 @@ plugins:
 
   node-logs:
     shortCut: Shift-L
-    description: Node / system logs (journalctl)
+    description: Logs node/system (journalctl)
     dangerous: true
     confirm: true
     scopes:
@@ -99,7 +99,7 @@ plugins:
 
   stern-pick:
     shortCut: Shift-T
-    description: Logs <Stern> pick pods (fzf)
+    description: Logs stern filter
     scopes:
       - pods
     command: sh
@@ -116,7 +116,7 @@ plugins:
 
   logs-previous-pod:
     shortCut: Shift-B
-    description: Previous logs (all containers)
+    description: Logs previous
     scopes:
       - pods
     command: sh
@@ -150,7 +150,7 @@ plugins:
 
   logs-dump-pod:
     shortCut: Shift-W
-    description: Dump logs to file
+    description: Logs dump
     scopes:
       - pods
     command: sh
@@ -166,7 +166,7 @@ plugins:
 
   logs-dump-container:
     shortCut: Shift-W
-    description: Dump logs to file
+    description: Logs dump
     scopes:
       - containers
     command: sh
