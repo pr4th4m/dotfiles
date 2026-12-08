@@ -29,10 +29,10 @@ keymap('n', 'gO', 'O<Esc>0"_D')
 keymap('x', 'p', 'pgvy')
 
 -- Better window navigation
-keymap("n", "<C-h>", "<C-w>h", opts)
-keymap("n", "<C-j>", "<C-w>j", opts)
-keymap("n", "<C-k>", "<C-w>k", opts)
-keymap("n", "<C-l>", "<C-w>l", opts)
+-- keymap("n", "<C-h>", "<C-w>h", opts)
+-- keymap("n", "<C-j>", "<C-w>j", opts)
+-- keymap("n", "<C-k>", "<C-w>k", opts)
+-- keymap("n", "<C-l>", "<C-w>l", opts)
 -- keymap("n", "<C-n>", "<C-w>p", opts)
 keymap("n", "<leader>v", "<C-w>v", opts)
 keymap("n", "<leader>x", "<C-w>s", opts)
@@ -61,10 +61,10 @@ keymap("x", "N", "'nN'[v:searchforward]", { expr = true, desc = "Prev search res
 keymap("o", "N", "'nN'[v:searchforward]", { expr = true, desc = "Prev search result" })
 
 -- Resize with arrows
-keymap("n", "<A-j>", ":resize -2<CR>", opts)
-keymap("n", "<A-k>", ":resize +2<CR>", opts)
-keymap("n", "<A-l>", ":vertical resize -2<CR>", opts)
-keymap("n", "<A-h>", ":vertical resize +2<CR>", opts)
+-- keymap("n", "<A-j>", ":resize -2<CR>", opts)
+-- keymap("n", "<A-k>", ":resize +2<CR>", opts)
+-- keymap("n", "<A-l>", ":vertical resize -2<CR>", opts)
+-- keymap("n", "<A-h>", ":vertical resize +2<CR>", opts)
 -- keymap("n", "<C-0>", ":vertical resize -2<CR>", opts)
 -- keymap("n", "<C-9>", ":vertical resize +2<CR>", opts)
 
@@ -223,9 +223,9 @@ keymap("x", "K", ":m '<-2<CR>gv=gv", opts)
 
 -- Terminal --
 -- Better terminal navigation
-keymap("t", "<C-h>", "<C-\\><C-N><C-w>h", term_opts)
-keymap("t", "<C-j>", "<C-\\><C-N><C-w>j", term_opts)
-keymap("t", "<C-k>", "<C-\\><C-N><C-w>k", term_opts)
+-- keymap("t", "<C-h>", "<C-\\><C-N><C-w>h", term_opts)
+-- keymap("t", "<C-j>", "<C-\\><C-N><C-w>j", term_opts)
+-- keymap("t", "<C-k>", "<C-\\><C-N><C-w>k", term_opts)
 -- keymap("t", "<C-l>", "<C-\\><C-N><C-w>l", term_opts)
 
 -- lsp
