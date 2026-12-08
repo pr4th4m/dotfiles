@@ -1,0 +1,167 @@
+# Action plugins.
+#   Shift-H  port-forward to a chosen local port (pods, services, containers)
+#   Shift-V  copy files to/from a pod or container
+#   Shift-Z  rollout status/history/restart/undo
+plugins:
+  port-forward:
+    shortCut: Shift-H
+    description: Port-forward (custom local port)
+    scopes:
+      - pods
+      - services
+    inputs:
+      - name: local_port
+        label: Local port
+        type: string
+        required: true
+      - name: remote_port
+        label: Remote port
+        type: string
+        required: true
+      - name: open
+        label: Open in browser
+        type: bool
+        required: true
+        default: false
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - --tab
+      - "pf:$NAME"
+      - portforward.sh
+      - $CONTEXT
+      - $NAMESPACE
+      - $RESOURCE_NAME
+      - $NAME
+      - $INPUT_LOCAL_PORT
+      - $INPUT_REMOTE_PORT
+      - $INPUT_OPEN
+
+  port-forward-container:
+    shortCut: Shift-H
+    description: Port-forward (custom local port)
+    scopes:
+      - containers
+    inputs:
+      - name: local_port
+        label: Local port
+        type: string
+        required: true
+      - name: remote_port
+        label: Remote port
+        type: string
+        required: true
+      - name: open
+        label: Open in browser
+        type: bool
+        required: true
+        default: false
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - --tab
+      - "pf:$POD"
+      - portforward.sh
+      - $CONTEXT
+      - $NAMESPACE
+      - pods
+      - $POD
+      - $INPUT_LOCAL_PORT
+      - $INPUT_REMOTE_PORT
+      - $INPUT_OPEN
+
+  cp-pod:
+    shortCut: Shift-V
+    description: Copy files to/from pod
+    scopes:
+      - pods
+    inputs: &cp_inputs
+      - name: direction
+        label: Direction
+        type: dropdown
+        required: true
+        default: download
+        options:
+          - download
+          - upload
+      - name: remote
+        label: Remote path
+        type: string
+        required: true
+      - name: local
+        label: Local path
+        type: string
+        required: true
+        default: ~/Downloads/k9s/
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - cp.sh
+      - $CONTEXT
+      - $NAMESPACE
+      - $NAME
+      - ""
+      - $INPUT_DIRECTION
+      - $INPUT_REMOTE
+      - $INPUT_LOCAL
+
+  cp-container:
+    shortCut: Shift-V
+    description: Copy files to/from container
+    scopes:
+      - containers
+    inputs: *cp_inputs
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - cp.sh
+      - $CONTEXT
+      - $NAMESPACE
+      - $POD
+      - $NAME
+      - $INPUT_DIRECTION
+      - $INPUT_REMOTE
+      - $INPUT_LOCAL
+
+  rollout:
+    shortCut: Shift-Z
+    description: Rollout status/history/restart/undo
+    scopes:
+      - deployments
+      - statefulsets
+      - daemonsets
+    inputs:
+      - name: action
+        label: Action
+        type: dropdown
+        required: true
+        default: status
+        options:
+          - status
+          - history
+          - restart
+          - undo
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - rollout.sh
+      - $CONTEXT
+      - $NAMESPACE
+      - $RESOURCE_NAME
+      - $NAME
+      - $INPUT_ACTION

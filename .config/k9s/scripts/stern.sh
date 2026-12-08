@@ -9,6 +9,13 @@ fi
 FILTER="$1"
 NAMESPACE="$2"
 KCONTEXT="$3"
+CONTAINER="$4"
+
+# Workload filters arrive as "<plural-kind>/<name>" (k9s resource name);
+# stern expects the singular kind, e.g. deployments/x -> deployment/x.
+if [[ "$FILTER" =~ ^([a-z]+)s/(.+)$ ]]; then
+  FILTER="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+fi
 
 DT_FORMAT="YYYY-MM-DD HH:MM:SS (UTC)"
 DT_EXAMPLE="2025-08-28 10:15:00"
@@ -51,7 +58,7 @@ if [[ -z "$SINCE" ]]; then
       echo "Could not parse start datetime '$START_DT'. Expected format: ${DT_FORMAT}"
       exit 1
     fi
-    NOW_EPOCH=$(gdate +%s)
+    printf -v NOW_EPOCH '%(%s)T' -1  # bash builtin, no fork
     DIFF=$(( NOW_EPOCH - START_EPOCH ))
     if [[ $DIFF -le 0 ]]; then
       echo "Start datetime must be in the past."
@@ -121,7 +128,10 @@ if [[ -n "$END_TS" ]]; then
 fi
 
 # Add filter, namespace, and context
-CMD+=" $FILTER -n $NAMESPACE"
+CMD+=" ${FILTER:+$(printf '%q' "$FILTER")} -n $NAMESPACE"
+if [[ -n "$CONTAINER" ]]; then
+  CMD+=" --container \"^${CONTAINER}\$\""
+fi
 if [[ -n "$KCONTEXT" ]]; then
   CMD+=" --context $KCONTEXT"
 fi

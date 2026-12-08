@@ -1,0 +1,106 @@
+# Shell access.
+#   Shift-K  shell in a new kitty tab (pods, containers)
+#   Shift-D  ephemeral debug container (containers); use for distroless images
+plugins:
+  shell-in-new-tab:
+    shortCut: Shift-K
+    description: shell in kitty
+    scopes:
+      - pods
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - --tab
+      - "s:$NAMESPACE:$CONTEXT"
+      - kubectl
+      - exec
+      - -it
+      - --namespace
+      - $NAMESPACE
+      - --context
+      - $CONTEXT
+      - $NAME
+      - --
+      - /bin/bash
+
+  shell-in-new-tab-container:
+    shortCut: Shift-K
+    description: shell in kitty
+    scopes:
+      - containers
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - --tab
+      - "s:$NAMESPACE:$CONTEXT"
+      - kubectl
+      - exec
+      - -it
+      - --namespace
+      - $NAMESPACE
+      - --context
+      - $CONTEXT
+      - $POD
+      - -c
+      - $NAME
+      - --
+      - /bin/bash
+
+  debug:
+    shortCut: Shift-D
+    description: Add debug container
+    dangerous: true
+    scopes:
+      - containers
+    confirm: true
+    inputs:
+      - name: image
+        label: Debug image
+        type: dropdown
+        required: true
+        default: docker.io/nicolaka/netshoot:v0.15
+        options:
+          - docker.io/nicolaka/netshoot:v0.15
+          - docker.io/library/busybox:1.37
+          - docker.io/library/alpine:3.23
+          - docker.io/library/ubuntu:26.04
+      - name: profile
+        label: Debug profile
+        type: dropdown
+        required: true
+        default: sysadmin
+        options:
+          - general
+          - baseline
+          - restricted
+          - netadmin
+          - sysadmin
+          - legacy
+      - name: share_processes
+        label: Share processes
+        type: bool
+        required: true
+        default: true
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - --tab
+      - "d:$NAMESPACE:$CONTEXT"
+      - bash
+      - -c
+      - >-
+        kubectl debug -it --context $CONTEXT -n=$NAMESPACE $POD
+        --target=$NAME
+        --image=$INPUT_IMAGE
+        --profile=$INPUT_PROFILE
+        $([ "$INPUT_SHARE_PROCESSES" = "true" ] && echo "--share-processes")
+        -- sh

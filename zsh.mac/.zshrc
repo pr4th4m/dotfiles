@@ -170,6 +170,8 @@ eval "$(atuin init zsh)"
 
 # k9s config directory
 export K9S_CONFIG_DIR=$HOME/.config/k9s
+# k9s only scans <XDG_CONFIG_HOME>/k9s/plugins; on macOS this defaults to ~/Library/Application Support
+export XDG_CONFIG_HOME=$HOME/.config
 
 # kafka cli path
 export PATH=/opt/kafka/bin:$PATH

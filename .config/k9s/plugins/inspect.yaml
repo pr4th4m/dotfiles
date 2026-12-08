@@ -1,0 +1,89 @@
+# Read-only inspection plugins (run inline in the k9s terminal).
+#   Shift-I  describe (includes events)
+#   Shift-E  watch events for the selected resource
+#   Shift-U  resource usage (kubectl top, cores + MB, refreshes every 5s)
+#   Shift-Y  decode secret
+plugins:
+  describe:
+    shortCut: Shift-I
+    description: Describe + events
+    scopes:
+      - all
+    command: sh
+    background: false
+    args:
+      - -c
+      - "kubectl describe $RESOURCE_NAME $NAME --context $CONTEXT -n $NAMESPACE | less -K"
+
+  watch-events:
+    shortCut: Shift-E
+    description: Get Events
+    scopes:
+      - all
+    command: sh
+    background: false
+    args:
+      - -c
+      - "watch -n 5 kubectl get events --context $CONTEXT --namespace $NAMESPACE --field-selector involvedObject.name=$NAME"
+
+  top-pod:
+    shortCut: Shift-U
+    description: Resource usage (cores, MB)
+    scopes:
+      - pods
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - top.sh
+      - $CONTEXT
+      - $NAMESPACE
+      - pod
+      - $NAME
+
+  top-container:
+    shortCut: Shift-U
+    description: Resource usage (cores, MB)
+    scopes:
+      - containers
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - top.sh
+      - $CONTEXT
+      - $NAMESPACE
+      - pod
+      - $POD
+
+  top-node:
+    shortCut: Shift-U
+    description: Resource usage (cores, MB)
+    scopes:
+      - nodes
+    command: sh
+    background: false
+    args:
+      - -c
+      - 'exec "${K9S_CONFIG_DIR:-$HOME/.config/k9s}/scripts/run.sh" "$@"'
+      - k9s
+      - top.sh
+      - $CONTEXT
+      - "-"
+      - node
+      - $NAME
+
+  decode-secret:
+    shortCut: Shift-Y
+    description: Decode secret
+    scopes:
+      - secrets
+    command: sh
+    background: false
+    args:
+      - -c
+      - "kubectl get secret $NAME --context $CONTEXT -n $NAMESPACE -o json | jq '.data | map_values(@base64d)' | less -K"
